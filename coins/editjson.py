@@ -3035,6 +3035,19 @@ def upload_form_page():
             border-top: 1px solid #eaeaea;
         }
 
+        .existing-item-autocomplete { position: relative; width: 100%; }
+        .autocomplete-suggestions {
+            position: absolute; top: 100%; left: 0; right: 0; z-index: 1000;
+            max-height: 260px; overflow-y: auto; background: #fff;
+            border: 1px solid #ccc; border-radius: 4px; box-shadow: 0 4px 8px rgba(0,0,0,.12);
+        }
+        .autocomplete-suggestion {
+            padding: 9px 12px; cursor: pointer; border-bottom: 1px solid #eee;
+            font-size: 14px; color: #333;
+        }
+        .autocomplete-suggestion:last-child { border-bottom: 0; }
+        .autocomplete-suggestion:hover, .autocomplete-suggestion.active { background: #eef5ff; }
+        .autocomplete-empty { padding: 9px 12px; color: #777; font-size: 13px; }
         .copy-section {
             margin-bottom: 20px;
             padding: 15px;
@@ -3051,12 +3064,19 @@ def upload_form_page():
             gap: 8px;
         }
 
-        .copy-section select {
+        .copy-section input {
             width: 100%;
             padding: 8px 12px;
             border-radius: 4px;
             border: 1px solid #ced4da;
             margin-bottom: 10px;
+            font-size: 15px;
+        }
+
+        .copy-section input:focus {
+            border-color: #007bff;
+            outline: none;
+            box-shadow: 0 0 0 3px rgba(0, 123, 255, 0.1);
         }
 
         .copy-btn {
@@ -3243,9 +3263,15 @@ def upload_form_page():
         
         <div class="copy-section" id="copySection" style="display: none;">
             <h4><i class="fas fa-copy"></i> Copy from Existing Item</h4>
-            <select id="existingItemsSelect">
-                <option value="">Select an existing item to copy from</option>
-            </select>
+            <div class="existing-item-autocomplete">
+                <input
+                    type="text"
+                    id="existingItemsSelect"
+                    placeholder="Type a donor, year, or item detail to search"
+                    autocomplete="off"
+                >
+                <div id="existingItemsSuggestions" class="autocomplete-suggestions" role="listbox" style="display:none;"></div>
+            </div>
             <button id="copyExistingBtn" class="copy-btn"><i class="fas fa-copy"></i> Copy Data</button>
             <div class="copy-info">
                 <i class="fas fa-info-circle"></i> This will pre-fill the form with data from an existing item. 
@@ -3256,9 +3282,16 @@ def upload_form_page():
         <form id="uploadForm">
             <div class="form-group">
                 <label for="country">Country:</label>
-                <select id="country" name="country" required>
-                    <option value="">Select a country</option>
-                </select>
+                <input
+                    type="text"
+                    id="country"
+                    name="country"
+                    list="countrySuggestions"
+                    placeholder="Start typing a country..."
+                    autocomplete="off"
+                    required
+                >
+                <datalist id="countrySuggestions"></datalist>
             </div>
             
             <div class="form-group">
@@ -3681,8 +3714,10 @@ def upload_form_page():
         fetch('/get-all-json')
             .then(response => response.json())
             .then(data => {
-                allJsonData = data;
-                populateExistingItemsDropdown();
+                allJsonData = Array.isArray(data) ? data : [];
+                populateExistingItemsDropdown(
+                    document.getElementById('existingItemsSelect')?.value || ''
+                );
             })
             .catch(error => {
                 console.error("Error loading JSON data:", error);
@@ -3709,85 +3744,164 @@ def upload_form_page():
     }
 
     function populateCountryDropdown() {
-        const countrySelect = document.getElementById('country');
-        countrySelect.innerHTML = '<option value="">Select a country</option>';
-        
+        const countryInput = document.getElementById('country');
+        const countrySuggestions = document.getElementById('countrySuggestions');
+        if (!countryInput || !countrySuggestions) return;
+
+        countrySuggestions.innerHTML = '';
         countriesData.forEach(country => {
+            const name = typeof country === 'string' ? country : country.name;
+            if (!name) return;
             const option = document.createElement('option');
-            option.value = country.name;
-            option.textContent = country.name;
-            countrySelect.appendChild(option);
+            option.value = name;
+            countrySuggestions.appendChild(option);
         });
     }
 
-    function populateExistingItemsDropdown() {
-        const existingItemsSelect = document.getElementById('existingItemsSelect');
-        if (!existingItemsSelect) return;
-        
-        existingItemsSelect.innerHTML = '<option value="">Select an existing item to copy from</option>';
-        allJsonData.forEach((item, index) => {
-            const option = document.createElement('option');
-            option.value = index;
-            let label = `${item.country || 'Unknown'} - ${item.currency_type || 'Unknown type'} - ${item.donor_name || 'Unknown donor'}`;
-            if (item.year) label += ` (${item.year})`;
-            if (item.size) label += ` - ${item.size}`;
-            option.textContent = label;
-            option.dataset.item = JSON.stringify(item);
-            existingItemsSelect.appendChild(option);
+    function getExistingItemLabel(item, index) {
+        const donorNames = Array.isArray(item.donors) && item.donors.length
+            ? item.donors.join(', ')
+            : (item.donor_name || 'Unknown donor');
+        let label = `${item.country || 'Unknown'} - ${item.currency_type || 'Unknown type'} - ${donorNames}`;
+        if (item.year) label += ` (${item.year})`;
+        if (item.size) label += ` - ${item.size}`;
+        return label;
+    }
+
+    let existingItemLabels = [];
+    let selectedExistingItem = null;
+
+    function getSelectedCountryName() {
+        const countryInput = document.getElementById('country');
+        if (!countryInput) return '';
+        const enteredCountry = countryInput.value.trim();
+        if (!enteredCountry) return '';
+        const knownCountry = countriesData.some(country => {
+            const name = typeof country === 'string' ? country : country.name;
+            return name && name.trim().toLowerCase() === enteredCountry.toLowerCase();
         });
+        return knownCountry ? enteredCountry : '';
+    }
+
+    function hideExistingItemSuggestions() {
+        const suggestions = document.getElementById('existingItemsSuggestions');
+        if (suggestions) suggestions.style.display = 'none';
+    }
+
+    function populateExistingItemsDropdown(query = '') {
+        const input = document.getElementById('existingItemsSelect');
+        const suggestions = document.getElementById('existingItemsSuggestions');
+        const copySection = document.getElementById('copySection');
+        if (!input || !suggestions || !copySection) return;
+
+        const country = getSelectedCountryName();
+        const search = String(query || '').trim().toLowerCase();
+        const countryItems = country
+            ? allJsonData.map((item, index) => ({
+                item,
+                index,
+                label: getExistingItemLabel(item, index)
+            })).filter(entry => String(entry.item.country || '').trim().toLowerCase() === country.toLowerCase())
+            : [];
+        const matches = countryItems.filter(entry => !search || entry.label.toLowerCase().includes(search));
+
+        const counts = {};
+        matches.forEach(entry => counts[entry.label] = (counts[entry.label] || 0) + 1);
+        existingItemLabels = matches.map(entry => {
+            let label = entry.label;
+            if (counts[label] > 1) label += ` [${String(entry.item.id || entry.index).slice(-6)}]`;
+            return { label, item: entry.item };
+        });
+
+        copySection.style.display = country && countryItems.length ? 'block' : 'none';
+        suggestions.innerHTML = '';
+        if (!country || !countryItems.length) {
+            hideExistingItemSuggestions();
+            return;
+        }
+
+        if (!matches.length) {
+            const empty = document.createElement('div');
+            empty.className = 'autocomplete-empty';
+            empty.textContent = 'No matching items for this country';
+            suggestions.appendChild(empty);
+        } else {
+            existingItemLabels.forEach(entry => {
+                const option = document.createElement('div');
+                option.className = 'autocomplete-suggestion';
+                option.setAttribute('role', 'option');
+                option.textContent = entry.label;
+                // mousedown fires before the input loses focus, making selection reliable.
+                option.addEventListener('mousedown', function(event) {
+                    event.preventDefault();
+                    selectedExistingItem = entry.item;
+                    input.value = entry.label;
+                    suggestions.style.display = 'none';
+                });
+                suggestions.appendChild(option);
+            });
+        }
+        suggestions.style.display = 'block';
+    }
+
+    function findSelectedExistingItem() {
+        return selectedExistingItem;
+    }
+
+    function applySelectedExistingItemCountry(item) {
+        if (!item || !item.country) return;
+        const countryInput = document.getElementById('country');
+        if (countryInput && countryInput.value.trim().toLowerCase() !== item.country.trim().toLowerCase()) {
+            countryInput.value = item.country;
+            countryInput.dispatchEvent(new Event('input', { bubbles: true }));
+            countryInput.dispatchEvent(new Event('change', { bubbles: true }));
+        }
     }
 
     function setupCountryCopyListener() {
-        const countrySelect = document.getElementById('country');
-        const copySection = document.getElementById('copySection');
-        const existingItemsSelect = document.getElementById('existingItemsSelect');
-        
-        if (!countrySelect || !copySection || !existingItemsSelect) return;
-        
-        countrySelect.addEventListener('change', function() {
-            const selectedCountry = this.value;
-            
-            if (!selectedCountry) {
-                copySection.style.display = 'none';
-                return;
-            }
-            
-            const existingItems = allJsonData.filter(item => item.country === selectedCountry);
-            
-            if (existingItems.length > 0) {
-                existingItemsSelect.innerHTML = '<option value="">Select an existing item to copy from</option>';
-                existingItems.forEach((item, index) => {
-                    const option = document.createElement('option');
-                    option.value = index;
-                    let label = `${item.currency_type || 'Unknown type'} - ${item.donor_name || 'Unknown donor'}`;
-                    if (item.year) label += ` (${item.year})`;
-                    if (item.size) label += ` - ${item.size}`;
-                    option.textContent = label;
-                    option.dataset.item = JSON.stringify(item);
-                    existingItemsSelect.appendChild(option);
-                });
-                copySection.style.display = 'block';
-            } else {
-                copySection.style.display = 'none';
-            }
+        const existingItemsInput = document.getElementById('existingItemsSelect');
+        const countryInput = document.getElementById('country');
+        if (!existingItemsInput || !countryInput) return;
+
+        existingItemsInput.addEventListener('input', function() {
+            selectedExistingItem = null;
+            populateExistingItemsDropdown(this.value);
         });
+        existingItemsInput.addEventListener('focus', function() {
+            // With an empty search field, show every existing item for the selected country.
+            // If text is present, show only the matching items.
+            populateExistingItemsDropdown(this.value);
+        });
+        existingItemsInput.addEventListener('blur', function() {
+            // Allow the suggestion's mousedown handler to complete before hiding.
+            setTimeout(hideExistingItemSuggestions, 150);
+        });
+
+        const refreshExistingItemsForCountry = () => {
+            selectedExistingItem = null;
+            existingItemsInput.value = '';
+            populateExistingItemsDropdown('');
+        };
+        countryInput.addEventListener('input', refreshExistingItemsForCountry);
+        countryInput.addEventListener('change', refreshExistingItemsForCountry);
+        populateExistingItemsDropdown('');
     }
-    
-    function setupCopyButton() {
+
+        function setupCopyButton() {
         const copyBtn = document.getElementById('copyExistingBtn');
-        const existingItemsSelect = document.getElementById('existingItemsSelect');
-        
-        if (!copyBtn || !existingItemsSelect) return;
-        
+        const existingItemsInput = document.getElementById('existingItemsSelect');
+        if (!copyBtn || !existingItemsInput) return;
+
         copyBtn.addEventListener('click', function() {
-            const selectedOption = existingItemsSelect.options[existingItemsSelect.selectedIndex];
-            if (!selectedOption.value || !selectedOption.dataset.item) {
-                showToast('Please select an item to copy from', 'error');
+            const itemToCopy = findSelectedExistingItem();
+            if (!itemToCopy) {
+                showToast('Please type and select an existing item from the suggestions', 'error');
+                existingItemsInput.focus();
                 return;
             }
-            
-            const itemToCopy = JSON.parse(selectedOption.dataset.item);
-            
+
+            applySelectedExistingItemCountry(itemToCopy);
+
             const currencyTypeEl = document.getElementById('currencyType');
             const noteEl = document.getElementById('note');
             const sizeEl = document.getElementById('size');
@@ -3795,31 +3909,28 @@ def upload_form_page():
             const hiddenNoteEl = document.getElementById('hiddenNote');
             const shapeEl = document.getElementById('shape');
             const thicknessEl = document.getElementById('thickness');
-            
+
             if (currencyTypeEl) currencyTypeEl.value = itemToCopy.currency_type || 'coin';
             if (noteEl) noteEl.value = itemToCopy.note || '';
             if (sizeEl) sizeEl.value = itemToCopy.size || '';
             if (yearEl) yearEl.value = itemToCopy.year || '';
             if (hiddenNoteEl) hiddenNoteEl.value = itemToCopy.hidden_note || '';
-            if (shapeEl && itemToCopy.shape) shapeEl.value = itemToCopy.shape;
-            if (thicknessEl && itemToCopy.thickness) thicknessEl.value = itemToCopy.thickness;
+            if (shapeEl) shapeEl.value = itemToCopy.shape || '';
+            if (thicknessEl) thicknessEl.value = itemToCopy.thickness || '';
 
-            // ===== MULTI-DONOR: copy the donors array =====
             let donorsToCopy = [];
             if (Array.isArray(itemToCopy.donors) && itemToCopy.donors.length > 0) {
-                donorsToCopy = itemToCopy.donors.filter(d => d && d.trim());
+                donorsToCopy = itemToCopy.donors.filter(d => d && String(d).trim());
             } else if (itemToCopy.donor_name && itemToCopy.donor_name.trim()) {
                 donorsToCopy = [itemToCopy.donor_name.trim()];
             }
-            if (donorsToCopy.length > 0) {
-                donorsList = donorsToCopy;
-                renderDonors();
-            }
-            // ===== END MULTI-DONOR copy =====
-            
+
+            donorsList = donorsToCopy.length ? donorsToCopy : [''];
+            renderDonors();
+
             showToast(`Copied data from existing item for ${itemToCopy.country}`, 'success');
-            
-            const fields = ['currencyType', 'note', 'size', 'year', 'shape', 'thickness'];
+
+            const fields = ['currencyType', 'note', 'size', 'year', 'shape', 'thickness', 'country'];
             fields.forEach(field => {
                 const element = document.getElementById(field);
                 if (element && element.value) {
@@ -3832,7 +3943,7 @@ def upload_form_page():
         });
     }
 
-    function setupEventListeners() {
+        function setupEventListeners() {
         const dropArea = document.getElementById('imageDropArea');
         const fileInput = document.getElementById('imageInput');
         
@@ -4272,9 +4383,10 @@ def upload_form_page():
         uploadedFile = null;
         clearMergeAreas();
         const existingItemsSelect = document.getElementById('existingItemsSelect');
-        if (existingItemsSelect) {
-            existingItemsSelect.selectedIndex = 0;
-        }
+        if (existingItemsSelect) existingItemsSelect.value = '';
+        selectedExistingItem = null;
+        hideExistingItemSuggestions();
+        populateExistingItemsDropdown('');
         // ===== MULTI-DONOR: reset donors =====
         donorsList = [''];
         renderDonors();
