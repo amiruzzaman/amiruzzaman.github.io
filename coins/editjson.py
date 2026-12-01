@@ -2832,6 +2832,52 @@ def upload_form_page():
             resize: vertical;
         }
 
+        /* Required-field status: red until completed, green when valid */
+        .required-invalid {
+            border: 2px solid #dc3545 !important;
+            background-color: #fff1f2 !important;
+        }
+        .required-valid {
+            border: 2px solid #28a745 !important;
+            background-color: #effaf1 !important;
+        }
+        .composition-options {
+            display: none;
+            flex-direction: column;
+            gap: 4px;
+            margin-top: 6px;
+            max-height: 180px;
+            overflow-y: auto;
+            border: 1px solid #ced8e2;
+            border-radius: 6px;
+            background: #fff;
+            box-shadow: 0 3px 8px rgba(0, 0, 0, 0.08);
+        }
+        .composition-chip {
+            display: block;
+            width: 100%;
+            border: 0;
+            border-radius: 0;
+            padding: 8px 11px;
+            background: #fff;
+            color: #24527a;
+            cursor: pointer;
+            font-size: 13px;
+            text-align: left;
+        }
+        .composition-chip:hover,
+        .composition-chip:focus {
+            background: #eaf2f9;
+            outline: none;
+        }
+        .bill-size-inputs {
+            display: none;
+            grid-template-columns: 1fr auto 1fr;
+            align-items: center;
+            gap: 9px;
+        }
+        .bill-size-inputs input { min-width: 0; }
+
         .drop-area {
             border: 2px dashed #ced4da;
             border-radius: 6px;
@@ -3299,7 +3345,8 @@ def upload_form_page():
                 <select id="currencyType" name="currency_type" required>
                     <option value="coin">Coin</option>
                     <option value="paper-bill">Paper Bill</option>
-                    <option value="antique">Antique</option>
+                    <option value="antique-paper-bill">Antique Paper Bill</option>
+                    <option value="antique-paper-coin">Antique Paper Coin</option>
                 </select>
             </div>
             
@@ -3319,7 +3366,15 @@ def upload_form_page():
             
             <div class="form-group">
                 <label for="note">Note:</label>
+                <label for="enableCompositionSearch" style="display: block; font-weight: normal; margin: 0 0 7px;">
+                    <input type="checkbox" id="enableCompositionSearch" style="width: auto; margin-right: 6px;">
+                    Enable composition search
+                </label>
                 <textarea id="note" name="note"></textarea>
+                <small id="compositionHelpText" style="color: #6c757d; display: none; margin-top: 7px;">
+                    Type a word such as "paper" to see matching compositions.
+                </small>
+                <div id="compositionOptions" class="composition-options" aria-label="Matching compositions" role="listbox"></div>
             </div>
             
             <div class="form-group">
@@ -3331,6 +3386,11 @@ def upload_form_page():
                 <div class="form-group">
                     <label for="size">Size (Diameter/Width):</label>
                     <input type="text" id="size" name="size" placeholder="e.g., 23.5 mm">
+                    <div id="billSizeInputs" class="bill-size-inputs">
+                        <input type="number" id="sizeWidth" step="any" min="0" inputmode="decimal" placeholder="Width">
+                        <span aria-hidden="true">x</span>
+                        <input type="number" id="sizeHeight" step="any" min="0" inputmode="decimal" placeholder="Height">
+                    </div>
                 </div>
                 <div class="form-group">
                     <label for="thickness">Thickness:</label>
@@ -3530,6 +3590,7 @@ def upload_form_page():
             input.addEventListener('input', function() {
                 donorsList[index] = this.value;
                 fetchDonorSuggestions(this.value);
+                updateRequiredIndicators();
             });
             
             const removeBtn = document.createElement('button');
@@ -3550,6 +3611,7 @@ def upload_form_page():
         renderDonors();
         const inputs = document.querySelectorAll('.donor-input');
         if (inputs.length) inputs[inputs.length - 1].focus();
+        updateRequiredIndicators();
     }
 
     function removeDonor(index) {
@@ -3559,6 +3621,7 @@ def upload_form_page():
         }
         donorsList.splice(index, 1);
         renderDonors();
+        updateRequiredIndicators();
     }
 
             // Preload every donor name on page load
@@ -3607,7 +3670,211 @@ def upload_form_page():
         setupMoveImagesButton();
         renderDonors();  // ===== MULTI-DONOR =====
         preloadDonorList();   // ← NEW: load all donor names for autocomplete
+        setupUploadFormEnhancements();
     });
+
+    function isPaperBillType(type) {
+        return type === 'paper-bill' || type === 'antique-paper-bill';
+    }
+
+    function isCoinType(type) {
+        // antique-coin is accepted as a legacy/alternate spelling as well.
+        return type === 'coin' || type === 'antique-paper-coin' || type === 'antique-coin';
+    }
+
+    function setMergeDirectionForType() {
+        const type = document.getElementById('currencyType')?.value || 'coin';
+        const direction = isPaperBillType(type) ? 'vertical' : 'horizontal';
+        const radio = document.querySelector(`input[name="mergeDirection"][value="${direction}"]`);
+        if (radio) radio.checked = true;
+    }
+
+    function syncSizeControlsFromStoredValue() {
+        const type = document.getElementById('currencyType')?.value || 'coin';
+        const stored = document.getElementById('size');
+        const billInputs = document.getElementById('billSizeInputs');
+        const widthInput = document.getElementById('sizeWidth');
+        const heightInput = document.getElementById('sizeHeight');
+        if (!stored || !billInputs || !widthInput || !heightInput) return;
+
+        if (isPaperBillType(type)) {
+            const matches = String(stored.value || '').match(/\\d+(?:\\.\\d+)?/g) || [];
+            if (matches.length >= 2) {
+                widthInput.value = matches[0];
+                heightInput.value = matches[1];
+            } else if (matches.length === 1 && !widthInput.value) {
+                widthInput.value = matches[0];
+            }
+            stored.style.display = 'none';
+            billInputs.style.display = 'grid';
+            updateStoredBillSize();
+        } else {
+            stored.style.display = '';
+            billInputs.style.display = 'none';
+        }
+    }
+
+    function updateStoredBillSize() {
+        const width = document.getElementById('sizeWidth')?.value.trim() || '';
+        const height = document.getElementById('sizeHeight')?.value.trim() || '';
+        const stored = document.getElementById('size');
+        if (stored) stored.value = (width || height) ? `${width} x ${height}` : '';
+    }
+
+    function updateRequiredFieldState(element, isValid) {
+        if (!element) return;
+        element.classList.toggle('required-valid', !!isValid);
+        element.classList.toggle('required-invalid', !isValid);
+    }
+
+    function updateRequiredIndicators() {
+        const country = document.getElementById('country');
+        const type = document.getElementById('currencyType');
+        const donorInputs = Array.from(document.querySelectorAll('.donor-input'));
+        const hasDonor = donorInputs.some(input => input.value.trim());
+        const imageArea = document.getElementById('imageDropArea');
+        updateRequiredFieldState(country, !!country?.value.trim());
+        updateRequiredFieldState(type, !!type?.value);
+        // The donor requirement is satisfied when at least one donor is entered.
+        donorInputs.forEach((input, index) => {
+            updateRequiredFieldState(input, hasDonor || index > 0 && !!input.value.trim());
+        });
+        updateRequiredFieldState(imageArea, !!uploadedFile);
+    }
+
+    function loadCompositionOptions() {
+        const container = document.getElementById('compositionOptions');
+        const note = document.getElementById('note');
+        const checkbox = document.getElementById('enableCompositionSearch');
+        const helpText = document.getElementById('compositionHelpText');
+        if (!container || !note || !checkbox) return;
+
+        let allCompositions = [];
+
+        function hideSuggestions() {
+            container.innerHTML = '';
+            container.style.display = 'none';
+        }
+
+        function showMatches() {
+            if (!checkbox.checked) {
+                hideSuggestions();
+                return;
+            }
+
+            // Match the last word or partial word being typed in the note.
+            const currentText = note.value;
+            const match = currentText.match(/[^\s.,;:!?]+$/);
+            const query = match ? match[0].toLowerCase() : '';
+
+            container.innerHTML = '';
+            if (!query || !allCompositions.length) {
+                hideSuggestions();
+                return;
+            }
+
+            const matches = allCompositions
+                .filter(composition => composition.toLowerCase().includes(query))
+                .slice(0, 10);
+
+            if (!matches.length) {
+                hideSuggestions();
+                return;
+            }
+
+            matches.forEach(composition => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'composition-chip';
+                button.setAttribute('role', 'option');
+                button.textContent = composition;
+                button.addEventListener('click', () => {
+                    const text = note.value;
+                    const typedMatch = text.match(/[^\s.,;:!?]+$/);
+                    if (typedMatch) {
+                        note.value = text.slice(0, typedMatch.index) + composition;
+                    } else {
+                        note.value = text ? `${text.trimEnd()} ${composition}` : composition;
+                    }
+                    note.dispatchEvent(new Event('input', { bubbles: true }));
+                    note.focus();
+                    hideSuggestions();
+                });
+                container.appendChild(button);
+            });
+            container.style.display = 'flex';
+        }
+
+        checkbox.addEventListener('change', () => {
+            if (helpText) helpText.style.display = checkbox.checked ? 'block' : 'none';
+            if (checkbox.checked) {
+                showMatches();
+                note.focus();
+            } else {
+                hideSuggestions();
+            }
+        });
+
+        note.addEventListener('input', showMatches);
+        note.addEventListener('blur', () => {
+            // A short delay allows a suggestion click to be processed first.
+            window.setTimeout(hideSuggestions, 150);
+        });
+
+        hideSuggestions();
+
+        fetch('/get-compositions')
+            .then(response => {
+                if (!response.ok) throw new Error('Could not load compositions');
+                return response.json();
+            })
+            .then(compositions => {
+                if (!Array.isArray(compositions)) {
+                    if (helpText) helpText.textContent = 'Composition suggestions are unavailable.';
+                    return;
+                }
+                allCompositions = compositions;
+                if (helpText) {
+                    helpText.textContent = `Type to search and select a composition (${compositions.length} unique values available).`;
+                }
+                if (checkbox.checked) showMatches();
+            })
+            .catch(error => {
+                console.error('Error loading compositions:', error);
+                if (helpText) helpText.textContent = 'Composition suggestions could not be loaded.';
+                hideSuggestions();
+            });
+    }
+
+    function setupUploadFormEnhancements() {
+        const type = document.getElementById('currencyType');
+        const form = document.getElementById('uploadForm');
+        const country = document.getElementById('country');
+        const note = document.getElementById('note');
+        const widthInput = document.getElementById('sizeWidth');
+        const heightInput = document.getElementById('sizeHeight');
+        if (!type || !form) return;
+
+        type.addEventListener('change', () => {
+            setMergeDirectionForType();
+            syncSizeControlsFromStoredValue();
+            updateRequiredIndicators();
+        });
+        [country, type, note].forEach(element => {
+            if (element) element.addEventListener('input', updateRequiredIndicators);
+            if (element) element.addEventListener('change', updateRequiredIndicators);
+        });
+        [widthInput, heightInput].forEach(element => {
+            if (element) element.addEventListener('input', updateStoredBillSize);
+        });
+        form.addEventListener('input', updateRequiredIndicators);
+        form.addEventListener('change', updateRequiredIndicators);
+
+        setMergeDirectionForType();
+        syncSizeControlsFromStoredValue();
+        loadCompositionOptions();
+        updateRequiredIndicators();
+    }
 
     function setupScrapeButton() {
         const scrapeBtn = document.getElementById('scrapeNumistaBtn');
@@ -3682,6 +3949,7 @@ def upload_form_page():
             let size = data.Size.replace(/\\n/g, ' ').replace(/&nbsp;/g, ' ').replace(/\\s+/g, ' ').trim();
             document.getElementById('size').value = size;
         }
+        syncSizeControlsFromStoredValue();
         
         if (data.Shape) {
             let shape = data.Shape.replace(/\\n/g, ' ').replace(/&nbsp;/g, ' ').replace(/\\s+/g, ' ').trim();
@@ -3708,6 +3976,7 @@ def upload_form_page():
                 }, 1000);
             }
         });
+        updateRequiredIndicators();
     }
 
     function loadAllJsonData() {
@@ -3913,6 +4182,8 @@ def upload_form_page():
             if (currencyTypeEl) currencyTypeEl.value = itemToCopy.currency_type || 'coin';
             if (noteEl) noteEl.value = itemToCopy.note || '';
             if (sizeEl) sizeEl.value = itemToCopy.size || '';
+            syncSizeControlsFromStoredValue();
+            setMergeDirectionForType();
             if (yearEl) yearEl.value = itemToCopy.year || '';
             if (hiddenNoteEl) hiddenNoteEl.value = itemToCopy.hidden_note || '';
             if (shapeEl) shapeEl.value = itemToCopy.shape || '';
@@ -3927,6 +4198,7 @@ def upload_form_page():
 
             donorsList = donorsToCopy.length ? donorsToCopy : [''];
             renderDonors();
+            updateRequiredIndicators();
 
             showToast(`Copied data from existing item for ${itemToCopy.country}`, 'success');
 
@@ -3996,6 +4268,7 @@ def upload_form_page():
                     showToast(result.message);
                     
                     uploadedFile = result.file;
+                    updateRequiredIndicators();
                     document.getElementById('imageDropArea').innerHTML = 
                         `<p>Merged image: ${result.filename}</p>`;
                     document.getElementById('imagePreview').src = URL.createObjectURL(result.file);
@@ -4298,6 +4571,7 @@ def upload_form_page():
         }
         
         uploadedFile = file;
+        updateRequiredIndicators();
         
         const reader = new FileReader();
         reader.onload = function(e) {
@@ -4319,6 +4593,7 @@ def upload_form_page():
         const currencyType = document.getElementById('currencyType').value;
         
         const validDonors = donorsList.map(d => (d || '').trim()).filter(Boolean);
+        updateRequiredIndicators();
         
         if (!country || !currencyType) {
             showToast('Please fill in all required fields', 'error');
@@ -4390,6 +4665,9 @@ def upload_form_page():
         // ===== MULTI-DONOR: reset donors =====
         donorsList = [''];
         renderDonors();
+        setMergeDirectionForType();
+        syncSizeControlsFromStoredValue();
+        updateRequiredIndicators();
         // ===== END MULTI-DONOR reset =====
     }
 </script>
@@ -7385,6 +7663,63 @@ def get_all_json():
             return response
         return jsonify(all_data)
     except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/get-compositions', methods=['GET'])
+def get_compositions():
+    """Return all unique Composition values found in images/coins.json notes."""
+    try:
+        # Read the default collection file directly instead of using load_json(),
+        # whose cache/current path may refer to an older or filtered data source.
+        compositions_file = os.path.join(BASE_UPLOAD_FOLDER, 'coins.json')
+        with open(compositions_file, 'r', encoding='utf-8') as file:
+            data = json.load(file)
+
+        unique_compositions = {}
+
+        def add_composition(raw_value):
+            value = re.sub(r'\s+', ' ', str(raw_value)).strip()
+            value = value.strip(' ,:;')
+            value = re.sub(r'[.;]+$', '', value).strip()
+            if not value:
+                return
+
+            display_value = 'Composition ' + value
+            normalized_value = display_value.casefold()
+            unique_compositions.setdefault(normalized_value, display_value)
+
+        for item in data if isinstance(data, list) else []:
+            if not isinstance(item, dict):
+                continue
+
+            note = str(item.get('note') or '')
+            if not note:
+                continue
+
+            # Preferred format: Composition {value}. DOTALL allows the value
+            # to span lines, and finditer collects every occurrence in a note.
+            brace_matches = list(re.finditer(
+                r'\bComposition\s*\{(.*?)\}',
+                note,
+                flags=re.IGNORECASE | re.DOTALL
+            ))
+
+            if brace_matches:
+                for match in brace_matches:
+                    add_composition(match.group(1))
+            else:
+                # Backward compatibility for notes written without braces.
+                for match in re.finditer(
+                    r'\bComposition\s*:?[ \t]*([^.;\n]+)',
+                    note,
+                    flags=re.IGNORECASE
+                ):
+                    add_composition(match.group(1))
+
+        return jsonify(sorted(unique_compositions.values(), key=str.casefold))
+    except Exception as e:
+        app.logger.exception('Could not extract compositions from coins.json')
         return jsonify({"error": str(e)}), 500
 
 
